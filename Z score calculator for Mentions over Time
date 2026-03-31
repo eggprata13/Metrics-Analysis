@@ -1,0 +1,115 @@
+/**
+ * FULL SCRIPT: Daily Volume & Modified Z-Score Analysis
+ * - Groups by Country (Col E) then Brand (Col A)
+ * - Baseline (Median/MAD): January & February 2026
+ * - Formula: Mi = 0.6745 * (xi - median) / MAD
+ */
+
+function runFullPerformanceAnalysis() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sourceSheet = ss.getActiveSheet();
+  const data = sourceSheet.getDataRange().getValues();
+  
+  // 1. Setup Data & Headers
+  const headers = data.shift();
+  const countryCounts = {}; // { "Country - Brand": { "YYYY-MM-DD": count } }
+  const allDates = new Set();
+  const allCombinations = new Set();
+
+  // 2. Aggregate Daily Counts (Column E = Country, Column A = Brand, Column C = Date)
+  data.forEach(row => {
+    const brand = row[0];   // Col A
+    const dateVal = row[2]; // Col C
+    const country = row[4]; // Col E
+    
+    if (brand && country && dateVal instanceof Date) {
+      const comboKey = `${country} - ${brand}`;
+      const dateStr = Utilities.formatDate(dateVal, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
+      
+      allDates.add(dateStr);
+      allCombinations.add(comboKey);
+      
+      if (!countryCounts[comboKey]) countryCounts[comboKey] = {};
+      countryCounts[comboKey][dateStr] = (countryCounts[comboKey][dateStr] || 0) + 1;
+    }
+  });
+
+  const sortedDates = Array.from(allDates).sort();
+  const sortedCombos = Array.from(allCombinations).sort();
+
+  // 3. Generate Volume Table
+  let volumeRows = [["Date", ...sortedCombos]];
+  sortedDates.forEach(date => {
+    let row = [date];
+    sortedCombos.forEach(combo => {
+      row.push(countryCounts[combo][date] || 0);
+    });
+    volumeRows.push(row);
+  });
+
+  // 4. Calculate Baseline Stats (Jan + Feb)
+  const comboStats = sortedCombos.map((combo, index) => {
+    const colIndex = index + 1;
+    
+    // Filter to baseline months: January (0) and February (1)
+    const baselineVolumes = volumeRows.slice(1).filter(r => {
+      const d = new Date(r[0]);
+      return d.getUTCMonth() === 0 || d.getUTCMonth() === 1;
+    }).map(r => r[colIndex]);
+
+    if (baselineVolumes.length === 0) return { median: 0, mad: 0 };
+
+    const median = getMedian(baselineVolumes);
+    const absDeviations = baselineVolumes.map(v => Math.abs(v - median));
+    const mad = getMedian(absDeviations);
+    
+    return { median, mad };
+  });
+
+  // 5. Generate Modified Z-Score Table
+  let zScoreRows = [["Date", ...sortedCombos.map(c => `${c} (Z-Score)`)]];
+  sortedDates.forEach((date, dateIdx) => {
+    let row = [date];
+    sortedCombos.forEach((combo, comboIdx) => {
+      const x_i = volumeRows[dateIdx + 1][comboIdx + 1];
+      const stats = comboStats[comboIdx];
+      
+      let m_i = 0;
+      if (stats.mad !== 0) {
+        // Applying the formula from your provided image
+        m_i = (0.6745 * (x_i - stats.median)) / stats.mad;
+      }
+      row.push(Number(m_i.toFixed(3)));
+    });
+    zScoreRows.push(row);
+  });
+
+  // 6. Output to New Sheets
+  writeToSheet(ss, "Volume_By_Country_Brand", volumeRows);
+  writeToSheet(ss, "ZScore_By_Country_Brand", zScoreRows);
+  
+  SpreadsheetApp.getUi().alert("Success! Check the 'Volume' and 'Z-Score' tabs.");
+}
+
+/** * HELPER: Calculate Median of an array 
+ */
+function getMedian(values) {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** * HELPER: Create/Overwrite Sheets 
+ */
+function writeToSheet(ss, name, data) {
+  let sheet = ss.getSheetByName(name);
+  if (sheet) {
+    sheet.clear();
+  } else {
+    sheet = ss.insertSheet(name);
+  }
+  sheet.getRange(1, 1, data.length, data[0].length).setValues(data);
+  sheet.setFrozenRows(1);
+  sheet.setFrozenColumns(1);
+}
